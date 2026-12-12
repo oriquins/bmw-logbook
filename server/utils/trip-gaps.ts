@@ -102,14 +102,18 @@ export function checkConsecutiveTrips(
   const odoToleranceKm = options.odometerToleranceKm ?? DEFAULT_ODOMETER_TOLERANCE_KM
   const reasons: GapReason[] = []
 
-  let straightLineKm: number | null = null
-  if (hasLocation(prev.endLocation) && hasLocation(next.startLocation)) {
-    // Koordinaten sind am zuverlässigsten (GPS-Fahrten, ausgewählte Vorschläge)
-    straightLineKm = haversineKm(prev.endLocation, next.startLocation)
-    if (straightLineKm * 1000 > toleranceM) reasons.push('location')
-  } else if (prev.endAddress && next.startAddress) {
-    // Fallback für manuelle Fahrten ohne Koordinaten
+  const bothHaveLocation = hasLocation(prev.endLocation) && hasLocation(next.startLocation)
+  // Luftlinie nur noch als Zusatzinfo für die Anzeige
+  const straightLineKm: number | null = bothHaveLocation
+    ? haversineKm(prev.endLocation!, next.startLocation!)
+    : null
+
+  if (prev.endAddress && next.startAddress) {
+    // Maßgeblich ist der Adresstext, so wie er im Fahrtenbuch steht
     if (!sameAddress(prev.endAddress, next.startAddress)) reasons.push('address')
+  } else if (bothHaveLocation) {
+    // Fallback, wenn eine Adresse fehlt (z. B. Geocoding noch nicht fertig)
+    if (straightLineKm! * 1000 > toleranceM) reasons.push('location')
   } else {
     // Zielort oder Startort fehlt komplett → nicht prüfbar, trotzdem melden
     reasons.push('missing')
