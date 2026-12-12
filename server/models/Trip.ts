@@ -6,6 +6,15 @@ export interface IWaypoint {
   timestamp: Date
 }
 
+// Ein Eintrag im Änderungsprotokoll. Wird nur angehängt, nie geändert oder gelöscht.
+export interface ITripChange {
+  changedAt: Date
+  field: string
+  oldValue: unknown
+  newValue: unknown
+  reason: string
+}
+
 export interface ITrip extends Document {
   vin: string
   startTime: Date
@@ -22,6 +31,9 @@ export interface ITrip extends Document {
   notes: string
   driver: string
   status: 'in_progress' | 'completed' | 'manual'
+  changeLog: ITripChange[]
+  createdAt?: Date
+  updatedAt?: Date
 }
 
 const WaypointSchema = new Schema<IWaypoint>(
@@ -37,6 +49,17 @@ const LocationSchema = new Schema(
   {
     lat: { type: Number, required: true },
     lng: { type: Number, required: true },
+  },
+  { _id: false },
+)
+
+const TripChangeSchema = new Schema<ITripChange>(
+  {
+    changedAt: { type: Date, required: true },
+    field: { type: String, required: true },
+    oldValue: { type: Schema.Types.Mixed, default: null },
+    newValue: { type: Schema.Types.Mixed, default: null },
+    reason: { type: String, default: '' },
   },
   { _id: false },
 )
@@ -66,6 +89,8 @@ const TripSchema = new Schema<ITrip>(
       enum: ['in_progress', 'completed', 'manual'],
       default: 'in_progress',
     },
+    // Nachträgliche Änderungen müssen fürs Finanzamt im Fahrtenbuch selbst sichtbar sein
+    changeLog: { type: [TripChangeSchema], default: [] },
   },
   { timestamps: true },
 )

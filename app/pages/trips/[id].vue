@@ -107,6 +107,23 @@
               <UInput v-model="editForm.driver" placeholder="Driver name" class="w-full" />
             </UFormField>
 
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <UFormField label="Departure time" class="w-full">
+                <UInput v-model="editForm.startTime" type="datetime-local" class="w-full" />
+              </UFormField>
+              <UFormField label="Arrival time" :error="timeError ?? undefined" class="w-full">
+                <UInput v-model="editForm.endTime" type="datetime-local" class="w-full" />
+              </UFormField>
+            </div>
+
+            <TripNeighbors
+              :vin="data.trip.vin"
+              :start-time="editForm.startTime"
+              :end-time="editForm.endTime"
+              :exclude-id="id"
+              @use-previous="usePreviousAsStart"
+            />
+
             <UFormField label="Departure address" class="w-full">
               <AddressAutocomplete
                 v-model="editForm.startAddress"
@@ -114,6 +131,19 @@
                 @select="(s) => (locationPicks.start = { label: s.shortName, lat: s.lat, lng: s.lng })"
               />
             </UFormField>
+
+            <div class="flex justify-center -my-2">
+              <UButton
+                type="button"
+                size="xs"
+                variant="ghost"
+                icon="i-heroicons-arrows-up-down"
+                title="Swap departure and destination"
+                @click="swapAddresses"
+              >
+                Swap
+              </UButton>
+            </div>
 
             <UFormField label="Destination address" class="w-full">
               <AddressAutocomplete
@@ -137,23 +167,70 @@
                   @click="calculateDistance"
                 />
               </div>
+              <!-- Straßendistanz entlang der GPS-Spur nur vorschlagen, nicht still übernehmen -->
+              <div
+                v-if="roadDistanceKm !== null && Math.abs(roadDistanceKm - (parseFloat(editForm.distanceKm) || 0)) >= 0.1"
+                class="mt-1 flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400"
+              >
+                Road distance along the GPS track: {{ roadDistanceKm.toFixed(1) }} km
+                <UButton type="button" size="xs" variant="link" class="p-0" @click="editForm.distanceKm = String(roadDistanceKm)">
+                  Use
+                </UButton>
+              </div>
             </UFormField>
 
             <UFormField label="Notes" class="w-full">
               <UTextarea v-model="editForm.notes" :rows="3" placeholder="Optional notes..." class="w-full" />
             </UFormField>
 
+            <!-- Korrekturen bereits erfasster Werte werden protokolliert und brauchen einen Grund -->
+            <UFormField
+              v-if="needsReason"
+              label="Reason for the change"
+              required
+              help="Changes to recorded values are logged with old value, new value and reason, and shown in the export."
+              class="w-full"
+            >
+              <UInput v-model="editForm.changeReason" placeholder="e.g. typo in destination address" class="w-full" />
+            </UFormField>
+
             <div class="flex justify-between items-center pt-2">
               <UButton color="error" variant="ghost" size="sm" icon="i-heroicons-trash" @click="confirmDelete">
                 Delete
               </UButton>
-              <UButton type="submit" :loading="saving">
+              <UButton type="submit" :loading="saving" :disabled="!canSave">
                 Save
               </UButton>
             </div>
           </form>
         </UCard>
       </div>
+
+      <!-- Herkunft und Änderungsprotokoll -->
+      <UCard>
+        <template #header>
+          <h3 class="font-semibold text-gray-900 dark:text-white">Record history</h3>
+        </template>
+        <div class="space-y-2 text-sm">
+          <p class="text-gray-600 dark:text-gray-400">
+            {{ recordedLabel }}
+          </p>
+          <p v-if="!changeLog.length" class="text-gray-500 dark:text-gray-400">
+            No changes to recorded values.
+          </p>
+          <ul v-else class="divide-y divide-gray-100 dark:divide-gray-800">
+            <li v-for="(change, i) in changeLog" :key="i" class="py-2">
+              <div class="text-xs text-gray-500 dark:text-gray-400">{{ formatDateTime(change.changedAt) }}</div>
+              <div>
+                <span class="font-medium">{{ fieldLabels[change.field] || change.field }}:</span>
+                <span class="line-through text-gray-500"> {{ formatChangeValue(change.field, change.oldValue) }}</span>
+                → {{ formatChangeValue(change.field, change.newValue) }}
+              </div>
+              <div v-if="change.reason" class="text-xs text-gray-500 dark:text-gray-400">Reason: {{ change.reason }}</div>
+            </li>
+          </ul>
+        </div>
+      </UCard>
 
       <!-- Event timeline (collapsed by default) -->
       <UCard v-if="data.rawEvents && data.rawEvents.length > 0">
@@ -214,14 +291,15 @@
 </template>
 
 <script setup lang="ts">
-import type { Trip } from '~/types'
+import type { Trip, TripChange, TripNeighbor } from '~/types'
+import { fromDateTimeLocal, timeOrderError, toDateTimeLocal } from '~/utils/datetime'
 
 const route = useRoute()
 const router = useRouter()
 const toast = useToast()
 const id = route.params.id as string
 
-const { data, pending } = await useFetch<{ trip: Trip; rawEvents: any[] }>(`/api/trips/${id}`)
+const { data, pending, refresh } = await useFetch<{ trip: Trip; rawEvents: any[] }>(`/api/trips/${id}`)
 
 const showEvents = ref(false)
 
@@ -243,10 +321,9 @@ async function fetchRouteForMap() {
   try {
     const res = await $fetch<{ distanceKm: number; waypoints: { lat: number; lng: number }[] }>(`/api/trips/${trip._id}/route`)
     routeWaypoints.value = res.waypoints
-    // Update the displayed distance with the road distance from OSRM
-    if (res.distanceKm && res.distanceKm > 0) {
-      editForm.distanceKm = String(res.distanceKm)
-    }
+    // Straßendistanz nur als Vorschlag anzeigen. Früher wurde sie still ins Formular übernommen,
+    // dann hätte jedes Speichern eine (protokollierte) Distanzänderung erzeugt.
+    roadDistanceKm.value = res.distanceKm && res.distanceKm > 0 ? res.distanceKm : null
   } catch { /* OSRM unavailable — mapWaypoints falls back to raw GPS points */ }
 }
 
@@ -260,14 +337,19 @@ const purposeOptions = [
   { label: 'Private', value: 'private' },
 ]
 
+const roadDistanceKm = ref<number | null>(null)
+
 const editForm = reactive({
   purpose: data.value?.trip?.purpose || 'unclassified',
 
   driver: data.value?.trip?.driver || '',
+  startTime: toDateTimeLocal(data.value?.trip?.startTime),
+  endTime: toDateTimeLocal(data.value?.trip?.endTime),
   startAddress: data.value?.trip?.startAddress || '',
   endAddress: data.value?.trip?.endAddress || '',
   distanceKm: String(data.value?.trip?.distanceKm || 0),
   notes: data.value?.trip?.notes || '',
+  changeReason: '',
 })
 
 // Aus den Adressvorschlägen gewählte Orte (inkl. Koordinaten) für die Lückenprüfung
@@ -283,11 +365,123 @@ watch(() => data.value?.trip, (trip) => {
     editForm.purpose = trip.purpose
 
     editForm.driver = trip.driver || ''
+    editForm.startTime = toDateTimeLocal(trip.startTime)
+    editForm.endTime = toDateTimeLocal(trip.endTime)
+    editForm.changeReason = ''
     editForm.startAddress = trip.startAddress || ''
     editForm.endAddress = trip.endAddress || ''
     editForm.distanceKm = String(trip.distanceKm || 0)
     editForm.notes = trip.notes || ''
   }
+})
+
+// --- Änderungserkennung (gleiche Regel wie server/utils/trip-changes.ts) ---
+type EditableField = 'purpose' | 'driver' | 'startTime' | 'endTime' | 'startAddress' | 'endAddress' | 'distanceKm' | 'notes'
+
+// Werte im Format, wie sie an die API gehen
+const formValues = computed<Record<EditableField, unknown>>(() => ({
+  purpose: editForm.purpose,
+  driver: editForm.driver.trim(),
+  startTime: fromDateTimeLocal(editForm.startTime),
+  endTime: fromDateTimeLocal(editForm.endTime),
+  startAddress: editForm.startAddress.trim(),
+  endAddress: editForm.endAddress.trim(),
+  distanceKm: parseFloat(editForm.distanceKm) || 0,
+  notes: editForm.notes.trim(),
+}))
+
+const originalValues = computed<Record<EditableField, unknown>>(() => {
+  const t = data.value?.trip
+  return {
+    purpose: t?.purpose ?? 'unclassified',
+    driver: (t?.driver ?? '').trim(),
+    // über das Formularformat normalisieren (Minutengenauigkeit wie im Eingabefeld)
+    startTime: fromDateTimeLocal(toDateTimeLocal(t?.startTime)),
+    endTime: fromDateTimeLocal(toDateTimeLocal(t?.endTime)),
+    startAddress: (t?.startAddress ?? '').trim(),
+    endAddress: (t?.endAddress ?? '').trim(),
+    distanceKm: t?.distanceKm ?? 0,
+    notes: (t?.notes ?? '').trim(),
+  }
+})
+
+const changedFields = computed(() =>
+  (Object.keys(formValues.value) as EditableField[]).filter(
+    f => formValues.value[f] !== originalValues.value[f],
+  ),
+)
+
+function hadValue(field: string, value: unknown): boolean {
+  if (value === null || value === undefined || value === '') return false
+  if (field === 'purpose' && value === 'unclassified') return false
+  if (field === 'distanceKm' && Number(value) === 0) return false
+  return true
+}
+
+// Grund nur nötig, wenn ein bereits erfasster Wert korrigiert wird (nicht beim erstmaligen Ausfüllen)
+const needsReason = computed(() =>
+  changedFields.value.some(f => hadValue(f, originalValues.value[f])),
+)
+
+const timeError = computed(() => {
+  if (!editForm.startTime) return 'Departure time is required'
+  return timeOrderError(editForm.startTime, editForm.endTime)
+})
+
+const canSave = computed(() =>
+  !timeError.value && (!needsReason.value || editForm.changeReason.trim().length > 0),
+)
+
+function usePreviousAsStart(prev: TripNeighbor) {
+  editForm.startAddress = prev.endAddress
+  locationPicks.start = prev.endLocation ? { label: prev.endAddress, ...prev.endLocation } : null
+}
+
+function swapAddresses() {
+  const t = data.value?.trip
+  // Gespeicherte Koordinaten mitnehmen, solange der Adresstext noch zum gespeicherten Ort passt
+  const start = locationPicks.start
+    ?? (t?.startLocation && editForm.startAddress === t.startAddress ? { label: editForm.startAddress, ...t.startLocation } : null)
+  const end = locationPicks.end
+    ?? (t?.endLocation && editForm.endAddress === t.endAddress ? { label: editForm.endAddress, ...t.endLocation } : null)
+  ;[editForm.startAddress, editForm.endAddress] = [editForm.endAddress, editForm.startAddress]
+  locationPicks.start = end
+  locationPicks.end = start
+}
+
+// --- Änderungsprotokoll anzeigen ---
+const fieldLabels: Record<string, string> = {
+  startTime: 'Departure time',
+  endTime: 'Arrival time',
+  startAddress: 'Departure address',
+  endAddress: 'Destination address',
+  distanceKm: 'Distance (km)',
+  startOdometer: 'Odometer start',
+  endOdometer: 'Odometer end',
+  purpose: 'Purpose',
+  driver: 'Driver',
+  notes: 'Notes',
+}
+
+const changeLog = computed<TripChange[]>(() => [...(data.value?.trip?.changeLog ?? [])].reverse())
+
+function formatDateTime(d: Date | string): string {
+  return new Date(d).toLocaleString('en-US', {
+    day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
+  })
+}
+
+function formatChangeValue(field: string, value: unknown): string {
+  if (value === null || value === undefined || value === '') return '–'
+  if (field === 'startTime' || field === 'endTime') return formatDateTime(value as string)
+  return String(value)
+}
+
+const recordedLabel = computed(() => {
+  const t = data.value?.trip
+  if (!t) return ''
+  if (t.status !== 'manual') return 'Recorded automatically (GPS).'
+  return t.createdAt ? `Added manually on ${formatDateTime(t.createdAt)}.` : 'Added manually.'
 })
 
 const purposeColor = computed((): any => {
@@ -351,16 +545,18 @@ async function calculateDistance() {
 
 const saving = ref(false)
 async function saveTrip() {
+  if (!canSave.value) return
   saving.value = true
   try {
+    // Nur tatsächlich geänderte Felder senden, damit das Protokoll nichts Falsches aufzeichnet
+    const changes: Record<string, unknown> = {}
+    for (const f of changedFields.value) changes[f] = formValues.value[f]
+
     await $fetch(`/api/trips/${id}`, {
       method: 'PATCH' as any,
       body: {
-        purpose: editForm.purpose,
-
-        driver: editForm.driver,
-        startAddress: editForm.startAddress,
-        endAddress: editForm.endAddress,
+        ...changes,
+        ...(needsReason.value ? { changeReason: editForm.changeReason.trim() } : {}),
         // Nur mitschicken, wenn ein Vorschlag gewählt und danach nicht mehr von Hand geändert wurde
         ...(locationPicks.start?.label === editForm.startAddress
           ? { startLocation: { lat: locationPicks.start.lat, lng: locationPicks.start.lng } }
@@ -368,13 +564,13 @@ async function saveTrip() {
         ...(locationPicks.end?.label === editForm.endAddress
           ? { endLocation: { lat: locationPicks.end.lat, lng: locationPicks.end.lng } }
           : {}),
-        distanceKm: parseFloat(editForm.distanceKm) || 0,
-        notes: editForm.notes,
       },
     })
     toast.add({ title: 'Saved', icon: 'i-heroicons-check', color: 'success' })
+    // Neu laden, damit Änderungsverlauf und Vergleichswerte aktuell sind
+    await refresh()
   } catch (err: any) {
-    toast.add({ title: 'Error: ' + err.message, color: 'error' })
+    toast.add({ title: 'Error: ' + (err.data?.message || err.message), color: 'error' })
   } finally {
     saving.value = false
   }

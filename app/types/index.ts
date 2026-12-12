@@ -84,6 +84,34 @@ export interface Trip {
   notes: string
   driver: string
   status: TripStatus
+  changeLog?: TripChange[]
+  createdAt?: Date
+  updatedAt?: Date
+}
+
+// Eintrag im Änderungsprotokoll einer Fahrt
+export interface TripChange {
+  changedAt: Date
+  field: string
+  oldValue: unknown
+  newValue: unknown
+  reason: string
+}
+
+// Kurzform einer Fahrt für die Anzeige der Nachbarfahrten
+export interface TripNeighbor {
+  _id: string
+  startTime: Date
+  endTime: Date | null
+  startAddress: string
+  endAddress: string
+  startLocation: { lat: number; lng: number } | null
+  endLocation: { lat: number; lng: number } | null
+  startOdometer: number | null
+  endOdometer: number | null
+  distanceKm: number
+  purpose: TripPurpose
+  status: TripStatus
 }
 
 export type TripGapReason = 'location' | 'address' | 'odometer' | 'missing'

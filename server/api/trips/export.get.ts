@@ -2,6 +2,7 @@ import { connectDB } from '../../utils/db'
 import { TripModel } from '../../models/Trip'
 import { VehicleModel } from '../../models/Vehicle'
 import { tzLocalMidnightUTC } from '../../utils/timezone'
+import { describeChange } from '../../utils/trip-changes'
 
 const config = useRuntimeConfig()
 const tz = config.timezone
@@ -33,6 +34,26 @@ function purposeLabel(p: string): string {
     unclassified: 'Unclassified',
   }
   return map[p] || p
+}
+
+// Herkunft der Fahrt: GPS oder manuell nachgetragen (mit Erfassungszeitpunkt)
+function recordedLabel(t: any): string {
+  if (t.status !== 'manual') return 'Recorded automatically (GPS)'
+  const created: Date = t.createdAt ? new Date(t.createdAt) : t._id.getTimestamp()
+  return `Added manually on ${formatDateTime(created)}`
+}
+
+// Alle nachträglichen Änderungen mit altem und neuem Wert
+function changesLabel(t: any): string {
+  return (t.changeLog || []).map((c: any) => describeChange(c, tz)).join('; ')
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
 }
 
 export default defineEventHandler(async (event) => {
@@ -90,6 +111,8 @@ export default defineEventHandler(async (event) => {
         'Business contact / partner',
         'Driver',
         'Notes',
+        'Recorded',
+        'Changes',
       ]
 
       const rows = trips.map((t) => [
@@ -109,6 +132,8 @@ export default defineEventHandler(async (event) => {
         t.businessContact || '',
         t.driver || '',
         t.notes || '',
+        recordedLabel(t),
+        changesLabel(t),
       ])
 
       // Add totals row
@@ -160,6 +185,8 @@ export default defineEventHandler(async (event) => {
     .private { color: #7c3aed; }
     .unclassified { color: #dc2626; }
     .total-row { font-weight: bold; background: #e5e7eb !important; }
+    tr.meta td { font-size: 7.5pt; color: #555; padding-top: 0; }
+    .legend { font-size: 8pt; color: #555; }
     @media print {
       body { margin: 10mm; }
       .page-break { page-break-before: always; }
@@ -174,6 +201,7 @@ export default defineEventHandler(async (event) => {
     <p><strong>Period:</strong> ${year ? `01/01/${year} – 12/31/${year}` : 'All time'}</p>
     <p><strong>Generated:</strong> ${formatDateTime(new Date())}</p>
     <p><strong>Total trips:</strong> ${trips.length}</p>
+    <p class="legend">Trips added manually show when they were entered. Every later change is listed below the trip with its original value, date and reason.</p>
   </div>
 
   <div class="totals">
@@ -221,7 +249,11 @@ export default defineEventHandler(async (event) => {
         <td>${[t.businessDestination, t.businessContact].filter(Boolean).join(' / ') || '–'}</td>
         <td>${t.driver || '–'}</td>
         <td>${t.notes || ''}</td>
-      </tr>`).join('')}
+      </tr>${(t.status === 'manual' || (t.changeLog || []).length > 0) ? `
+      <tr class="meta">
+        <td></td>
+        <td colspan="12">${escapeHtml([t.status === 'manual' ? recordedLabel(t) : '', (t.changeLog || []).length ? `Changes: ${changesLabel(t)}` : ''].filter(Boolean).join(' · '))}</td>
+      </tr>` : ''}`).join('')}
       <tr class="total-row">
         <td colspan="6"><strong>TOTAL</strong></td>
         <td><strong>${totalKm.toFixed(1)}</strong></td>

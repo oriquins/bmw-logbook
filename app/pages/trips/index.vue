@@ -9,7 +9,7 @@
         </p>
       </div>
       <div class="flex items-center gap-3">
-        <UButton icon="i-heroicons-plus" size="sm" @click="showAddModal = true">
+        <UButton icon="i-heroicons-plus" size="sm" @click="openAddTrip">
           Add manual trip
         </UButton>
         <UButton icon="i-heroicons-arrow-down-tray" variant="outline" size="sm" @click="navigateTo('/export')">
@@ -202,10 +202,18 @@
               <UFormField label="Start time" required class="w-full">
                 <UInput v-model="newTrip.startTime" type="datetime-local" class="w-full" />
               </UFormField>
-              <UFormField label="End time" class="w-full">
+              <UFormField label="End time" required :error="newTripTimeError ?? undefined" class="w-full">
                 <UInput v-model="newTrip.endTime" type="datetime-local" class="w-full" />
               </UFormField>
             </div>
+            <!-- Vorherige/nächste Fahrt: zeigt das Zeitfenster und belegt die Abfahrt vor -->
+            <TripNeighbors
+              :vin="newTrip.vin"
+              :start-time="newTrip.startTime"
+              :end-time="newTrip.endTime"
+              @previous="onPreviousTrip"
+              @use-previous="usePreviousAsStart"
+            />
             <UFormField label="Departure address" class="w-full">
               <AddressAutocomplete
                 v-model="newTrip.startAddress"
@@ -213,6 +221,18 @@
                 @select="(s) => (newTrip.startPick = { label: s.shortName, lat: s.lat, lng: s.lng })"
               />
             </UFormField>
+            <div class="flex justify-center -my-2">
+              <UButton
+                type="button"
+                size="xs"
+                variant="ghost"
+                icon="i-heroicons-arrows-up-down"
+                title="Swap departure and destination"
+                @click="swapNewTripAddresses"
+              >
+                Swap
+              </UButton>
+            </div>
             <UFormField label="Destination address" class="w-full">
               <AddressAutocomplete
                 v-model="newTrip.endAddress"
@@ -251,7 +271,7 @@
           <template #footer>
             <div class="flex justify-end gap-3">
               <UButton variant="ghost" @click="showAddModal = false">Cancel</UButton>
-              <UButton :loading="addingTrip" @click="submitAddTrip">Add trip</UButton>
+              <UButton :loading="addingTrip" :disabled="!!newTripTimeError" @click="submitAddTrip">Add trip</UButton>
             </div>
           </template>
         </UCard>
@@ -261,7 +281,8 @@
 </template>
 
 <script setup lang="ts">
-import type { Trip, TripGap, Vehicle } from '~/types'
+import type { Trip, TripGap, TripNeighbor, Vehicle } from '~/types'
+import { fromDateTimeLocal, timeOrderError, toDateTimeLocal } from '~/utils/datetime'
 
 // Ort, den der Nutzer aus den Adressvorschlägen gewählt hat (inkl. Koordinaten)
 interface LocationPick {
@@ -402,14 +423,6 @@ function gapDetails(gap: TripGap): string {
   return parts.join(' · ')
 }
 
-// Wert für <input type="datetime-local"> in lokaler Zeit
-function toDateTimeLocal(d: Date | string | null): string {
-  if (!d) return ''
-  const date = new Date(d)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
-}
-
 // Öffnet "Add manual trip", vorausgefüllt mit Ort und Zeitfenster der Lücke
 function openGapTrip(gap: TripGap) {
   newTrip.vin = gap.vin
@@ -422,6 +435,23 @@ function openGapTrip(gap: TripGap) {
   newTrip.distanceKm = gap.odometerGapKm && gap.odometerGapKm > 0 ? String(gap.odometerGapKm) : ''
   newTrip.purpose = 'unclassified'
   newTrip.notes = ''
+  autoStartAddress.value = null
+  showAddModal.value = true
+}
+
+// Öffnet "Add manual trip" mit leerem Formular; Fahrzeug aus dem Filter bzw. das einzige Fahrzeug
+function openAddTrip() {
+  newTrip.vin = filters.value.vin || (vehicleOptionsRequired.value.length === 1 ? vehicleOptionsRequired.value[0]!.value : newTrip.vin)
+  newTrip.startTime = ''
+  newTrip.endTime = ''
+  newTrip.startAddress = ''
+  newTrip.endAddress = ''
+  newTrip.startPick = null
+  newTrip.endPick = null
+  newTrip.distanceKm = ''
+  newTrip.purpose = 'unclassified'
+  newTrip.notes = ''
+  autoStartAddress.value = null
   showAddModal.value = true
 }
 
@@ -537,14 +567,41 @@ const newTrip = reactive({
   notes: '',
 })
 
+const newTripTimeError = computed(() => timeOrderError(newTrip.startTime, newTrip.endTime))
+
+// Abfahrt = Ziel der vorherigen Fahrt, solange der Nutzer die Abfahrt nicht selbst geändert hat
+const autoStartAddress = ref<string | null>(null)
+
+function usePreviousAsStart(prev: TripNeighbor) {
+  newTrip.startAddress = prev.endAddress
+  newTrip.startPick = prev.endLocation ? { label: prev.endAddress, ...prev.endLocation } : null
+  autoStartAddress.value = prev.endAddress
+}
+
+function onPreviousTrip(prev: TripNeighbor | null) {
+  if (!prev?.endAddress) return
+  const untouched = !newTrip.startAddress || newTrip.startAddress === autoStartAddress.value
+  if (untouched) usePreviousAsStart(prev)
+}
+
+function swapNewTripAddresses() {
+  ;[newTrip.startAddress, newTrip.endAddress] = [newTrip.endAddress, newTrip.startAddress]
+  ;[newTrip.startPick, newTrip.endPick] = [newTrip.endPick, newTrip.startPick]
+  autoStartAddress.value = null
+}
+
 // Koordinaten nur mitschicken, wenn die Adresse danach nicht mehr von Hand geändert wurde
 function locationFor(pick: LocationPick | null, address: string) {
   return pick && pick.label === address ? { lat: pick.lat, lng: pick.lng } : null
 }
 
 async function submitAddTrip() {
-  if (!newTrip.vin || !newTrip.startTime) {
-    toast.add({ title: 'VIN and start time are required', color: 'red' })
+  if (!newTrip.vin || !newTrip.startTime || !newTrip.endTime) {
+    toast.add({ title: 'Vehicle, start time and end time are required', color: 'error' })
+    return
+  }
+  if (newTripTimeError.value) {
+    toast.add({ title: newTripTimeError.value, color: 'error' })
     return
   }
   addingTrip.value = true
@@ -554,8 +611,8 @@ async function submitAddTrip() {
     // wodurch Client und Server bei abweichender Zeitzone um eine Stunde versetzt speichern.
     // Daher hier explizit in UTC umwandeln, sodass der vom Nutzer gewählte Augenblick
     // eindeutig gespeichert und in der Anzeige wieder in Lokalzeit gezeigt wird.
-    const startTime = new Date(newTrip.startTime).toISOString()
-    const endTime = newTrip.endTime ? new Date(newTrip.endTime).toISOString() : undefined
+    const startTime = fromDateTimeLocal(newTrip.startTime)
+    const endTime = fromDateTimeLocal(newTrip.endTime)
 
     await $fetch('/api/trips', {
       method: 'POST',
@@ -577,7 +634,8 @@ async function submitAddTrip() {
     showAddModal.value = false
     await loadTrips()
   } catch (err: any) {
-    toast.add({ title: 'Error: ' + err.message, color: 'red' })
+    // Server-Prüfungen (z. B. Überschneidung) liefern ihre Meldung in err.data.message
+    toast.add({ title: 'Error: ' + (err.data?.message || err.message), color: 'error' })
   } finally {
     addingTrip.value = false
   }
