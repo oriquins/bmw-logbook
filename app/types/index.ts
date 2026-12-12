@@ -85,8 +85,33 @@ export interface Trip {
   driver: string
   status: TripStatus
   changeLog?: TripChange[]
+  /** Storniert: bleibt im Export sichtbar, zählt aber nirgends mit */
+  voidedAt?: Date | null
   createdAt?: Date
   updatedAt?: Date
+}
+
+// Gespeicherter Ort (Kunde, Büro, Zuhause ...)
+export interface Place {
+  _id?: string
+  name: string
+  address: string
+  location: { lat: number; lng: number } | null
+  /** Vorbelegung des Zwecks; leer = nichts vorbelegen */
+  purpose: '' | 'business' | 'private'
+  /** Reisezweck */
+  businessDestination: string
+  /** Geschäftspartner */
+  businessContact: string
+}
+
+// Oft angefahrenes Ziel, das noch nicht als Ort gespeichert ist
+export interface PlaceSuggestion {
+  address: string
+  count: number
+  lastVisit: Date
+  location: { lat: number; lng: number } | null
+  purpose: string
 }
 
 // Eintrag im Änderungsprotokoll einer Fahrt

@@ -1,5 +1,5 @@
 import { connectDB } from '../../utils/db'
-import { TripModel } from '../../models/Trip'
+import { NOT_VOIDED, TripModel } from '../../models/Trip'
 import { tzLocalMidnightUTC } from '../../utils/timezone'
 
 export default defineEventHandler(async (event) => {
@@ -14,9 +14,11 @@ export default defineEventHandler(async (event) => {
       status?: string
       page?: string
       limit?: string
+      /** "include" zeigt auch stornierte Fahrten */
+      voided?: string
     }
 
-    const filter: Record<string, any> = {}
+    const filter: Record<string, any> = query.voided === 'include' ? {} : { ...NOT_VOIDED }
 
     if (query.vin) filter.vin = query.vin.toUpperCase()
     if (query.purpose) filter.purpose = query.purpose

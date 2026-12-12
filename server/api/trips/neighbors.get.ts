@@ -1,5 +1,5 @@
 import { connectDB } from '../../utils/db'
-import { TripModel } from '../../models/Trip'
+import { NOT_VOIDED, TripModel } from '../../models/Trip'
 
 // GET /api/trips/neighbors?vin=...&time=ISO&exclude=tripId
 // Liefert die Fahrt direkt vor und direkt nach einem Zeitpunkt.
@@ -11,7 +11,7 @@ export default defineEventHandler(async (event) => {
     const query = getQuery(event) as { vin?: string; time?: string; exclude?: string }
     if (!query.vin) throw createError({ statusCode: 400, message: 'VIN is required' })
 
-    const base: Record<string, any> = { vin: query.vin.toUpperCase() }
+    const base: Record<string, any> = { vin: query.vin.toUpperCase(), ...NOT_VOIDED }
     if (query.exclude) base._id = { $ne: query.exclude }
 
     const fields = 'startTime endTime startAddress endAddress startLocation endLocation startOdometer endOdometer distanceKm purpose status'

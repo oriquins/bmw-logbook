@@ -97,10 +97,31 @@
             <h3 class="font-semibold text-gray-900 dark:text-white">Edit trip</h3>
           </template>
 
+          <UAlert
+            v-if="isVoided"
+            icon="i-heroicons-no-symbol"
+            color="neutral"
+            variant="subtle"
+            :title="`Voided on ${formatDateTime(data.trip.voidedAt!)}`"
+            description="This trip no longer counts anywhere and cannot be changed. It stays visible (struck through) in the export."
+            class="mb-4"
+          />
+
           <form class="space-y-4" @submit.prevent="saveTrip">
+           <fieldset :disabled="isVoided" class="space-y-4">
             <UFormField label="Purpose" class="w-full">
               <USelectMenu v-model="editForm.purpose" :items="purposeOptions" value-key="value" class="w-full" />
             </UFormField>
+
+            <!-- Pflichtangaben für Dienstfahrten -->
+            <div v-if="editForm.purpose === 'business'" class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <UFormField label="Business reason" class="w-full">
+                <UInput v-model="editForm.businessDestination" placeholder="e.g. customer meeting" class="w-full" />
+              </UFormField>
+              <UFormField label="Business partner" class="w-full">
+                <UInput v-model="editForm.businessContact" placeholder="e.g. Müller GmbH" class="w-full" />
+              </UFormField>
+            </div>
 
 
             <UFormField label="Driver" class="w-full">
@@ -129,6 +150,7 @@
                 v-model="editForm.startAddress"
                 placeholder="Departure address"
                 @select="(s) => (locationPicks.start = { label: s.shortName, lat: s.lat, lng: s.lng })"
+                @place="(p) => onPlacePicked('start', p)"
               />
             </UFormField>
 
@@ -150,7 +172,19 @@
                 v-model="editForm.endAddress"
                 placeholder="Destination address"
                 @select="(s) => (locationPicks.end = { label: s.shortName, lat: s.lat, lng: s.lng })"
+                @place="(p) => onPlacePicked('end', p)"
               />
+              <UButton
+                v-if="editForm.endAddress && !isVoided"
+                type="button"
+                size="xs"
+                variant="link"
+                icon="i-heroicons-bookmark"
+                class="px-0 mt-1"
+                @click="openSavePlace"
+              >
+                Save destination as place
+              </UButton>
             </UFormField>
 
             <UFormField label="Distance (km)" class="w-full">
@@ -183,21 +217,24 @@
               <UTextarea v-model="editForm.notes" :rows="3" placeholder="Optional notes..." class="w-full" />
             </UFormField>
 
-            <!-- Korrekturen bereits erfasster Werte werden protokolliert und brauchen einen Grund -->
-            <UFormField
-              v-if="needsReason"
-              label="Reason for the change"
-              required
-              help="Changes to recorded values are logged with old value, new value and reason, and shown in the export."
-              class="w-full"
-            >
-              <UInput v-model="editForm.changeReason" placeholder="e.g. typo in destination address" class="w-full" />
-            </UFormField>
+            <p v-if="logsChanges" class="text-xs text-gray-500 dark:text-gray-400">
+              Changes to already recorded values are logged with old and new value and shown in the export.
+            </p>
 
-            <div class="flex justify-between items-center pt-2">
-              <UButton color="error" variant="ghost" size="sm" icon="i-heroicons-trash" @click="confirmDelete">
-                Delete
+           </fieldset>
+
+            <div v-if="!isVoided" class="flex justify-between items-center pt-2">
+              <UButton
+                v-if="data.trip.status !== 'in_progress'"
+                color="error"
+                variant="ghost"
+                size="sm"
+                icon="i-heroicons-no-symbol"
+                @click="confirmDelete"
+              >
+                Void
               </UButton>
+              <span v-else />
               <UButton type="submit" :loading="saving" :disabled="!canSave">
                 Save
               </UButton>
@@ -273,25 +310,30 @@
       <template #content>
         <UCard>
           <template #header>
-            <h3 class="font-semibold text-red-600">Delete trip?</h3>
+            <h3 class="font-semibold text-red-600">Void trip?</h3>
           </template>
           <p class="text-sm text-gray-600 dark:text-gray-400">
-            This action cannot be undone.
+            The trip disappears from the trip list, statistics and checks, but stays visible (struck through) in the export,
+            so the logbook remains traceable. This cannot be undone.
           </p>
           <template #footer>
             <div class="flex justify-end gap-3">
               <UButton variant="ghost" @click="showDeleteModal = false">Cancel</UButton>
-              <UButton color="error" :loading="deleting" @click="deleteTrip">Delete</UButton>
+              <UButton color="error" :loading="deleting" @click="deleteTrip">Void</UButton>
             </div>
           </template>
         </UCard>
       </template>
     </UModal>
+
+    <!-- Ziel als Ort speichern -->
+    <PlaceFormModal v-model:open="showPlaceForm" :initial="placeFormInitial" @saved="onPlaceSaved" />
   </div>
 </template>
 
 <script setup lang="ts">
-import type { Trip, TripChange, TripNeighbor } from '~/types'
+import type { Place, Trip, TripChange, TripNeighbor } from '~/types'
+import { placeAddressValue, placePrefill } from '~/utils/places'
 import { fromDateTimeLocal, timeOrderError, toDateTimeLocal } from '~/utils/datetime'
 
 const route = useRoute()
@@ -349,14 +391,27 @@ const editForm = reactive({
   endAddress: data.value?.trip?.endAddress || '',
   distanceKm: String(data.value?.trip?.distanceKm || 0),
   notes: data.value?.trip?.notes || '',
-  changeReason: '',
+  businessDestination: data.value?.trip?.businessDestination || '',
+  businessContact: data.value?.trip?.businessContact || '',
 })
 
-// Aus den Adressvorschlägen gewählte Orte (inkl. Koordinaten) für die Lückenprüfung
-const locationPicks = reactive<{
-  start: { label: string; lat: number; lng: number } | null
-  end: { label: string; lat: number; lng: number } | null
-}>({ start: null, end: null })
+// Aus den Adressvorschlägen gewählte Orte (inkl. Koordinaten und ggf. gespeichertem Ort)
+interface LocationPick {
+  label: string
+  lat?: number
+  lng?: number
+  place?: Place
+}
+const locationPicks = reactive<{ start: LocationPick | null; end: LocationPick | null }>({ start: null, end: null })
+
+/** Koordinate eines Picks, nur solange der Adresstext noch dazu passt */
+function pickLocation(pick: LocationPick | null, address: string) {
+  return pick && pick.label === address && pick.lat != null && pick.lng != null
+    ? { lat: pick.lat, lng: pick.lng }
+    : null
+}
+
+const isVoided = computed(() => !!data.value?.trip?.voidedAt)
 
 watch(() => data.value?.trip, (trip) => {
   if (trip) {
@@ -367,16 +422,18 @@ watch(() => data.value?.trip, (trip) => {
     editForm.driver = trip.driver || ''
     editForm.startTime = toDateTimeLocal(trip.startTime)
     editForm.endTime = toDateTimeLocal(trip.endTime)
-    editForm.changeReason = ''
     editForm.startAddress = trip.startAddress || ''
     editForm.endAddress = trip.endAddress || ''
     editForm.distanceKm = String(trip.distanceKm || 0)
     editForm.notes = trip.notes || ''
+    editForm.businessDestination = trip.businessDestination || ''
+    editForm.businessContact = trip.businessContact || ''
   }
 })
 
 // --- Änderungserkennung (gleiche Regel wie server/utils/trip-changes.ts) ---
 type EditableField = 'purpose' | 'driver' | 'startTime' | 'endTime' | 'startAddress' | 'endAddress' | 'distanceKm' | 'notes'
+  | 'businessDestination' | 'businessContact'
 
 // Werte im Format, wie sie an die API gehen
 const formValues = computed<Record<EditableField, unknown>>(() => ({
@@ -388,6 +445,9 @@ const formValues = computed<Record<EditableField, unknown>>(() => ({
   endAddress: editForm.endAddress.trim(),
   distanceKm: parseFloat(editForm.distanceKm) || 0,
   notes: editForm.notes.trim(),
+  // Geschäftsangaben nur bei Dienstfahrten (sonst geleert)
+  businessDestination: editForm.purpose === 'business' ? editForm.businessDestination.trim() : '',
+  businessContact: editForm.purpose === 'business' ? editForm.businessContact.trim() : '',
 }))
 
 const originalValues = computed<Record<EditableField, unknown>>(() => {
@@ -402,6 +462,8 @@ const originalValues = computed<Record<EditableField, unknown>>(() => {
     endAddress: (t?.endAddress ?? '').trim(),
     distanceKm: t?.distanceKm ?? 0,
     notes: (t?.notes ?? '').trim(),
+    businessDestination: (t?.businessDestination ?? '').trim(),
+    businessContact: (t?.businessContact ?? '').trim(),
   }
 })
 
@@ -418,8 +480,8 @@ function hadValue(field: string, value: unknown): boolean {
   return true
 }
 
-// Grund nur nötig, wenn ein bereits erfasster Wert korrigiert wird (nicht beim erstmaligen Ausfüllen)
-const needsReason = computed(() =>
+// Wird ein bereits erfasster Wert korrigiert? Dann entsteht ein Protokolleintrag (Hinweis im Formular)
+const logsChanges = computed(() =>
   changedFields.value.some(f => hadValue(f, originalValues.value[f])),
 )
 
@@ -428,9 +490,7 @@ const timeError = computed(() => {
   return timeOrderError(editForm.startTime, editForm.endTime)
 })
 
-const canSave = computed(() =>
-  !timeError.value && (!needsReason.value || editForm.changeReason.trim().length > 0),
-)
+const canSave = computed(() => !timeError.value)
 
 function usePreviousAsStart(prev: TripNeighbor) {
   editForm.startAddress = prev.endAddress
@@ -447,6 +507,51 @@ function swapAddresses() {
   ;[editForm.startAddress, editForm.endAddress] = [editForm.endAddress, editForm.startAddress]
   locationPicks.start = end
   locationPicks.end = start
+  applyPlacePrefill()
+}
+
+// --- Gespeicherte Orte ---
+function placeFor(pick: LocationPick | null, address: string): Place | null {
+  return pick && pick.label === address ? pick.place ?? null : null
+}
+
+function onPlacePicked(which: 'start' | 'end', place: Place) {
+  locationPicks[which] = { label: placeAddressValue(place), ...(place.location ?? {}), place }
+  applyPlacePrefill()
+}
+
+function applyPlacePrefill() {
+  const prefill = placePrefill(
+    placeFor(locationPicks.start, editForm.startAddress),
+    placeFor(locationPicks.end, editForm.endAddress),
+  )
+  if (!prefill) return
+  if (prefill.purpose) editForm.purpose = prefill.purpose
+  if (prefill.businessDestination !== undefined) editForm.businessDestination = prefill.businessDestination
+  if (prefill.businessContact !== undefined) editForm.businessContact = prefill.businessContact
+}
+
+const showPlaceForm = ref(false)
+const placeFormInitial = ref<Partial<Place> | null>(null)
+
+function openSavePlace() {
+  const t = data.value?.trip
+  const location = pickLocation(locationPicks.end, editForm.endAddress)
+    ?? (t?.endLocation && editForm.endAddress === t.endAddress ? t.endLocation : null)
+  placeFormInitial.value = {
+    name: '',
+    address: editForm.endAddress,
+    location,
+    purpose: editForm.purpose === 'business' || editForm.purpose === 'private' ? editForm.purpose : '',
+    businessDestination: editForm.purpose === 'business' ? editForm.businessDestination : '',
+    businessContact: editForm.purpose === 'business' ? editForm.businessContact : '',
+  }
+  showPlaceForm.value = true
+}
+
+function onPlaceSaved(place: Place) {
+  editForm.endAddress = placeAddressValue(place)
+  locationPicks.end = { label: editForm.endAddress, ...(place.location ?? {}), place }
 }
 
 // --- Änderungsprotokoll anzeigen ---
@@ -459,6 +564,8 @@ const fieldLabels: Record<string, string> = {
   startOdometer: 'Odometer start',
   endOdometer: 'Odometer end',
   purpose: 'Purpose',
+  businessDestination: 'Business reason',
+  businessContact: 'Business partner',
   driver: 'Driver',
   notes: 'Notes',
 }
@@ -480,8 +587,10 @@ function formatChangeValue(field: string, value: unknown): string {
 const recordedLabel = computed(() => {
   const t = data.value?.trip
   if (!t) return ''
-  if (t.status !== 'manual') return 'Recorded automatically (GPS).'
-  return t.createdAt ? `Added manually on ${formatDateTime(t.createdAt)}.` : 'Added manually.'
+  const origin = t.status !== 'manual'
+    ? 'Recorded automatically (GPS).'
+    : t.createdAt ? `Added manually on ${formatDateTime(t.createdAt)}.` : 'Added manually.'
+  return t.voidedAt ? `${origin} Voided on ${formatDateTime(t.voidedAt)}.` : origin
 })
 
 const purposeColor = computed((): any => {
@@ -556,13 +665,12 @@ async function saveTrip() {
       method: 'PATCH' as any,
       body: {
         ...changes,
-        ...(needsReason.value ? { changeReason: editForm.changeReason.trim() } : {}),
         // Nur mitschicken, wenn ein Vorschlag gewählt und danach nicht mehr von Hand geändert wurde
-        ...(locationPicks.start?.label === editForm.startAddress
-          ? { startLocation: { lat: locationPicks.start.lat, lng: locationPicks.start.lng } }
+        ...(pickLocation(locationPicks.start, editForm.startAddress)
+          ? { startLocation: pickLocation(locationPicks.start, editForm.startAddress) }
           : {}),
-        ...(locationPicks.end?.label === editForm.endAddress
-          ? { endLocation: { lat: locationPicks.end.lat, lng: locationPicks.end.lng } }
+        ...(pickLocation(locationPicks.end, editForm.endAddress)
+          ? { endLocation: pickLocation(locationPicks.end, editForm.endAddress) }
           : {}),
       },
     })
@@ -587,10 +695,10 @@ async function deleteTrip() {
   deleting.value = true
   try {
     await $fetch(`/api/trips/${id}`, { method: 'DELETE' as any })
-    toast.add({ title: 'Trip deleted', color: 'success' })
+    toast.add({ title: 'Trip voided', color: 'success' })
     await router.push('/trips')
   } catch (err: any) {
-    toast.add({ title: 'Error: ' + err.message, color: 'error' })
+    toast.add({ title: 'Error: ' + (err.data?.message || err.message), color: 'error' })
   } finally {
     deleting.value = false
     showDeleteModal.value = false

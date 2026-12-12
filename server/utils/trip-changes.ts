@@ -3,7 +3,7 @@
 // mit ursprünglichem Wert sichtbar bleiben. Darum schreibt jede Änderung über die
 // API einen Eintrag in trip.changeLog; die Einträge werden nur angehängt.
 
-import { TripModel, type ITripChange } from '../models/Trip'
+import { NOT_VOIDED, TripModel, type ITripChange } from '../models/Trip'
 
 export const TRACKED_FIELDS = {
   startTime: 'Departure time',
@@ -14,6 +14,8 @@ export const TRACKED_FIELDS = {
   startOdometer: 'Odometer start',
   endOdometer: 'Odometer end',
   purpose: 'Purpose',
+  businessDestination: 'Business reason',
+  businessContact: 'Business partner',
   driver: 'Driver',
   notes: 'Notes',
 } as const
@@ -111,6 +113,7 @@ export async function checkNoOverlap(vin: string, start: Date, end: Date | null,
   const effectiveEnd = end ?? new Date(start.getTime() + 60_000)
   const filter: Record<string, any> = {
     vin,
+    ...NOT_VOIDED,
     status: { $ne: 'in_progress' },
     startTime: { $lt: effectiveEnd },
     endTime: { $gt: start },

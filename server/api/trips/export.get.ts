@@ -48,6 +48,10 @@ function changesLabel(t: any): string {
   return (t.changeLog || []).map((c: any) => describeChange(c, tz)).join('; ')
 }
 
+function voidedLabel(t: any): string {
+  return t.voidedAt ? `Voided on ${formatDateTime(new Date(t.voidedAt))}` : ''
+}
+
 function escapeHtml(value: string): string {
   return value
     .replace(/&/g, '&amp;')
@@ -88,10 +92,11 @@ export default defineEventHandler(async (event) => {
     const vin = query.vin?.toUpperCase()
     const vehicle = vin ? await VehicleModel.findOne({ vin }).lean() : null
 
-    // Calculate totals
-    const totalKm = trips.reduce((sum, t) => sum + (t.distanceKm || 0), 0)
-    const businessKm = trips.filter(t => t.purpose === 'business').reduce((sum, t) => sum + (t.distanceKm || 0), 0)
-    const privateKm = trips.filter(t => t.purpose === 'private').reduce((sum, t) => sum + (t.distanceKm || 0), 0)
+    // Summen nur über nicht stornierte Fahrten; stornierte bleiben zur Nachvollziehbarkeit im Export
+    const activeTrips = trips.filter(t => !t.voidedAt)
+    const totalKm = activeTrips.reduce((sum, t) => sum + (t.distanceKm || 0), 0)
+    const businessKm = activeTrips.filter(t => t.purpose === 'business').reduce((sum, t) => sum + (t.distanceKm || 0), 0)
+    const privateKm = activeTrips.filter(t => t.purpose === 'private').reduce((sum, t) => sum + (t.distanceKm || 0), 0)
 
     if (format === 'csv') {
       const headers = [
@@ -113,6 +118,7 @@ export default defineEventHandler(async (event) => {
         'Notes',
         'Recorded',
         'Changes',
+        'Voided',
       ]
 
       const rows = trips.map((t) => [
@@ -134,6 +140,7 @@ export default defineEventHandler(async (event) => {
         t.notes || '',
         recordedLabel(t),
         changesLabel(t),
+        voidedLabel(t),
       ])
 
       // Add totals row
@@ -186,6 +193,7 @@ export default defineEventHandler(async (event) => {
     .unclassified { color: #dc2626; }
     .total-row { font-weight: bold; background: #e5e7eb !important; }
     tr.meta td { font-size: 7.5pt; color: #555; padding-top: 0; }
+    tr.voided td { text-decoration: line-through; color: #888; }
     .legend { font-size: 8pt; color: #555; }
     @media print {
       body { margin: 10mm; }
@@ -200,8 +208,8 @@ export default defineEventHandler(async (event) => {
     <p><strong>Vehicle:</strong> ${vehicleInfo}</p>
     <p><strong>Period:</strong> ${year ? `01/01/${year} – 12/31/${year}` : 'All time'}</p>
     <p><strong>Generated:</strong> ${formatDateTime(new Date())}</p>
-    <p><strong>Total trips:</strong> ${trips.length}</p>
-    <p class="legend">Trips added manually show when they were entered. Every later change is listed below the trip with its original value, date and reason.</p>
+    <p><strong>Total trips:</strong> ${activeTrips.length}${trips.length > activeTrips.length ? ` (plus ${trips.length - activeTrips.length} voided, not counted)` : ''}</p>
+    <p class="legend">Trips added manually show when they were entered. Every later change is listed below the trip with its original value and date. Voided trips are struck through and not included in any total.</p>
   </div>
 
   <div class="totals">
@@ -235,7 +243,7 @@ export default defineEventHandler(async (event) => {
     </thead>
     <tbody>
       ${trips.map((t, i) => `
-      <tr>
+      <tr${t.voidedAt ? ' class="voided"' : ''}>
         <td>${i + 1}</td>
         <td>${formatDate(new Date(t.startTime))}</td>
         <td>${new Date(t.startTime).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: tz })}</td>
@@ -249,10 +257,10 @@ export default defineEventHandler(async (event) => {
         <td>${[t.businessDestination, t.businessContact].filter(Boolean).join(' / ') || '–'}</td>
         <td>${t.driver || '–'}</td>
         <td>${t.notes || ''}</td>
-      </tr>${(t.status === 'manual' || (t.changeLog || []).length > 0) ? `
+      </tr>${(t.status === 'manual' || (t.changeLog || []).length > 0 || t.voidedAt) ? `
       <tr class="meta">
         <td></td>
-        <td colspan="12">${escapeHtml([t.status === 'manual' ? recordedLabel(t) : '', (t.changeLog || []).length ? `Changes: ${changesLabel(t)}` : ''].filter(Boolean).join(' · '))}</td>
+        <td colspan="12">${escapeHtml([voidedLabel(t), t.status === 'manual' ? recordedLabel(t) : '', (t.changeLog || []).length ? `Changes: ${changesLabel(t)}` : ''].filter(Boolean).join(' · '))}</td>
       </tr>` : ''}`).join('')}
       <tr class="total-row">
         <td colspan="6"><strong>TOTAL</strong></td>

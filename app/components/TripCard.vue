@@ -1,6 +1,7 @@
 <template>
   <UCard
     class="cursor-pointer hover:shadow-md transition-shadow"
+    :class="trip.voidedAt ? 'opacity-60' : ''"
     @click="emit('click', trip)"
   >
     <div class="space-y-2">
@@ -11,9 +12,14 @@
           <span class="shrink-0">{{ formatTime(trip.startTime) }}</span>
           <span v-if="trip.endTime" class="shrink-0">– {{ formatTime(trip.endTime) }}</span>
         </div>
-        <UBadge :color="purposeColor" class="shrink-0">
-          {{ purposeLabel }}
-        </UBadge>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <UBadge v-if="trip.voidedAt" color="neutral" variant="outline" class="shrink-0">
+            Voided
+          </UBadge>
+          <UBadge :color="purposeColor" class="shrink-0">
+            {{ purposeLabel }}
+          </UBadge>
+        </div>
       </div>
 
       <!-- Addresses -->
@@ -40,7 +46,7 @@
           <span v-if="trip.vin" class="font-mono hidden sm:inline">{{ trip.vin }}</span>
         </div>
         <USelectMenu
-          v-if="showClassify"
+          v-if="showClassify && !trip.voidedAt"
           v-model="selectedPurpose"
           :items="purposeOptions"
           value-key="value"

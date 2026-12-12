@@ -1,5 +1,5 @@
 import { connectDB } from '../../utils/db'
-import { TripModel } from '../../models/Trip'
+import { NOT_VOIDED, TripModel } from '../../models/Trip'
 import { tzLocalMidnightUTC, tzCurrentYearMonth } from '../../utils/timezone'
 
 export default defineEventHandler(async (event) => {
@@ -8,7 +8,7 @@ export default defineEventHandler(async (event) => {
 
     const query = getQuery(event) as { vin?: string; year?: string }
 
-    const filter: Record<string, any> = { status: { $ne: 'in_progress' } }
+    const filter: Record<string, any> = { ...NOT_VOIDED, status: { $ne: 'in_progress' } }
 
     if (query.vin) filter.vin = query.vin.toUpperCase()
 

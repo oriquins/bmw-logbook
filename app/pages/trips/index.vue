@@ -53,6 +53,7 @@
           size="sm"
           class="w-40"
         />
+        <UCheckbox v-model="filters.showVoided" label="Show voided" class="self-center" />
         <UButton
           v-if="hasActiveFilters"
           variant="ghost"
@@ -119,8 +120,16 @@
       <UButton size="sm" :disabled="!bulkPurpose" @click="applyBulkClassify">
         Apply
       </UButton>
-      <UButton color="error" variant="soft" size="sm" icon="i-heroicons-trash" :loading="deletingBulk" @click="deleteBulk">
-        Delete
+      <UButton
+        color="error"
+        variant="soft"
+        size="sm"
+        icon="i-heroicons-no-symbol"
+        :loading="deletingBulk"
+        title="Voided trips disappear from lists and totals but stay visible in the export"
+        @click="deleteBulk"
+      >
+        Void
       </UButton>
       <UButton variant="ghost" size="sm" @click="selectedTripIds.clear()">
         Deselect all
@@ -157,12 +166,13 @@
             @classify="(id, purpose) => classifyTrip(id, purpose)"
           />
         </div>
-        <div class="absolute right-3 top-3 z-10">
+        <div v-if="!trip.voidedAt && trip.status !== 'in_progress'" class="absolute right-3 top-3 z-10">
           <UButton
             color="error"
             variant="ghost"
-            icon="i-heroicons-trash"
+            icon="i-heroicons-no-symbol"
             size="xs"
+            title="Void trip (stays visible in the export)"
             @click.stop="deleteTrip(trip._id!)"
           />
         </div>
@@ -219,6 +229,7 @@
                 v-model="newTrip.startAddress"
                 placeholder="123 Main St, Munich"
                 @select="(s) => (newTrip.startPick = { label: s.shortName, lat: s.lat, lng: s.lng })"
+                @place="(p) => onPlacePicked('start', p)"
               />
             </UFormField>
             <div class="flex justify-center -my-2">
@@ -238,7 +249,19 @@
                 v-model="newTrip.endAddress"
                 placeholder="Destination address"
                 @select="(s) => (newTrip.endPick = { label: s.shortName, lat: s.lat, lng: s.lng })"
+                @place="(p) => onPlacePicked('end', p)"
               />
+              <UButton
+                v-if="newTrip.endAddress && !placeFor(newTrip.endPick, newTrip.endAddress)"
+                type="button"
+                size="xs"
+                variant="link"
+                icon="i-heroicons-bookmark"
+                class="px-0 mt-1"
+                @click="openSavePlace"
+              >
+                Save destination as place
+              </UButton>
             </UFormField>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <UFormField label="Distance (km)" class="w-full">
@@ -260,6 +283,15 @@
                 <USelectMenu v-model="newTrip.purpose" :items="purposeOptions.slice(1)" value-key="value" class="w-full" />
               </UFormField>
             </div>
+            <!-- Pflichtangaben für Dienstfahrten -->
+            <div v-if="newTrip.purpose === 'business'" class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <UFormField label="Business reason" class="w-full">
+                <UInput v-model="newTrip.businessDestination" placeholder="e.g. customer meeting" class="w-full" />
+              </UFormField>
+              <UFormField label="Business partner" class="w-full">
+                <UInput v-model="newTrip.businessContact" placeholder="e.g. Müller GmbH" class="w-full" />
+              </UFormField>
+            </div>
             <UFormField label="Driver" class="w-full">
               <UInput v-model="newTrip.driver" placeholder="John Doe" class="w-full" />
             </UFormField>
@@ -277,18 +309,24 @@
         </UCard>
       </template>
     </UModal>
+
+    <!-- Ziel als Ort speichern -->
+    <PlaceFormModal v-model:open="showPlaceForm" :initial="placeFormInitial" @saved="onPlaceSaved" />
   </div>
 </template>
 
 <script setup lang="ts">
-import type { Trip, TripGap, TripNeighbor, Vehicle } from '~/types'
+import type { Place, Trip, TripGap, TripNeighbor, Vehicle } from '~/types'
+import { placeAddressValue, placePrefill } from '~/utils/places'
 import { fromDateTimeLocal, timeOrderError, toDateTimeLocal } from '~/utils/datetime'
 
 // Ort, den der Nutzer aus den Adressvorschlägen gewählt hat (inkl. Koordinaten)
 interface LocationPick {
   label: string
-  lat: number
-  lng: number
+  lat?: number
+  lng?: number
+  /** gespeicherter Ort, falls aus "Places" gewählt */
+  place?: Place
 }
 
 const toast = useToast()
@@ -314,6 +352,7 @@ const filters = useState('trips-filters', () => ({
   year: String(currentYear),
   month: undefined as string | undefined,
   purpose: undefined as string | undefined,
+  showVoided: false,
 }))
 
 const yearOptions = Array.from({ length: 5 }, (_, i) => ({
@@ -345,13 +384,14 @@ const purposeOptions = [
 ]
 
 const hasActiveFilters = computed(() =>
-  filters.value.vin || filters.value.month || filters.value.purpose || filters.value.year !== String(currentYear),
+  filters.value.vin || filters.value.month || filters.value.purpose || filters.value.showVoided || filters.value.year !== String(currentYear),
 )
 
 function clearFilters() {
   filters.value.vin = undefined
   filters.value.month = undefined
   filters.value.purpose = undefined
+  filters.value.showVoided = false
   filters.value.year = String(currentYear)
 }
 
@@ -373,6 +413,7 @@ async function loadTrips() {
     if (filters.value.year) params.year = filters.value.year
     if (filters.value.month) params.month = filters.value.month
     if (filters.value.purpose) params.purpose = filters.value.purpose
+    if (filters.value.showVoided) params.voided = 'include'
 
     const [result] = await Promise.all([
       $fetch<{ trips: Trip[]; total: number; pages: number }>('/api/trips', { params }),
@@ -435,6 +476,8 @@ function openGapTrip(gap: TripGap) {
   newTrip.distanceKm = gap.odometerGapKm && gap.odometerGapKm > 0 ? String(gap.odometerGapKm) : ''
   newTrip.purpose = 'unclassified'
   newTrip.notes = ''
+  newTrip.businessDestination = ''
+  newTrip.businessContact = ''
   autoStartAddress.value = null
   showAddModal.value = true
 }
@@ -451,6 +494,8 @@ function openAddTrip() {
   newTrip.distanceKm = ''
   newTrip.purpose = 'unclassified'
   newTrip.notes = ''
+  newTrip.businessDestination = ''
+  newTrip.businessContact = ''
   autoStartAddress.value = null
   showAddModal.value = true
 }
@@ -497,15 +542,16 @@ async function classifyTrip(id: string, purpose: string) {
   }
 }
 
+// Stornieren statt löschen: Fahrt bleibt im Export sichtbar, zählt aber nicht mehr mit
 async function deleteTrip(id: string) {
+  if (!confirm('Void this trip? It disappears from lists and totals but stays visible (struck through) in the export.')) return
   try {
     await $fetch(`/api/trips/${id}`, { method: 'DELETE' as any })
-    trips.value = trips.value.filter(t => t._id !== id)
-    total.value--
     selectedTripIds.delete(id)
-    toast.add({ title: 'Trip deleted', color: 'green' })
-  } catch {
-    toast.add({ title: 'Failed to delete trip', color: 'red' })
+    toast.add({ title: 'Trip voided', color: 'success' })
+    await loadTrips()
+  } catch (err: any) {
+    toast.add({ title: 'Failed to void trip: ' + (err.data?.message || err.message), color: 'error' })
   }
 }
 
@@ -513,14 +559,15 @@ const deletingBulk = ref(false)
 
 async function deleteBulk() {
   if (selectedTripIds.size === 0) return
+  if (!confirm(`Void ${selectedTripIds.size} trip(s)? They disappear from lists and totals but stay visible (struck through) in the export.`)) return
   deletingBulk.value = true
   try {
     await Promise.all([...selectedTripIds].map(id => $fetch(`/api/trips/${id}`, { method: 'DELETE' as any })))
-    toast.add({ title: `${selectedTripIds.size} trips deleted`, color: 'green' })
+    toast.add({ title: `${selectedTripIds.size} trips voided`, color: 'success' })
     selectedTripIds.clear()
     await loadTrips()
-  } catch {
-    toast.add({ title: 'Failed to delete trips', color: 'red' })
+  } catch (err: any) {
+    toast.add({ title: 'Failed to void trips: ' + (err.data?.message || err.message), color: 'error' })
   } finally {
     deletingBulk.value = false
   }
@@ -563,6 +610,8 @@ const newTrip = reactive({
   endPick: null as LocationPick | null,
   distanceKm: '',
   purpose: 'unclassified',
+  businessDestination: '',
+  businessContact: '',
   driver: '',
   notes: '',
 })
@@ -588,11 +637,65 @@ function swapNewTripAddresses() {
   ;[newTrip.startAddress, newTrip.endAddress] = [newTrip.endAddress, newTrip.startAddress]
   ;[newTrip.startPick, newTrip.endPick] = [newTrip.endPick, newTrip.startPick]
   autoStartAddress.value = null
+  applyPlacePrefill()
+}
+
+// --- Gespeicherte Orte ---
+
+/** Gewählter Ort, solange der Adresstext noch zu ihm passt */
+function placeFor(pick: LocationPick | null, address: string): Place | null {
+  return pick && pick.label === address ? pick.place ?? null : null
+}
+
+function onPlacePicked(which: 'start' | 'end', place: Place) {
+  const pick: LocationPick = { label: placeAddressValue(place), ...(place.location ?? {}), place }
+  if (which === 'start') {
+    newTrip.startPick = pick
+    autoStartAddress.value = null
+  } else {
+    newTrip.endPick = pick
+  }
+  applyPlacePrefill()
+}
+
+// Zweck, Reisezweck und Geschäftspartner aus den gewählten Orten übernehmen
+function applyPlacePrefill() {
+  const prefill = placePrefill(
+    placeFor(newTrip.startPick, newTrip.startAddress),
+    placeFor(newTrip.endPick, newTrip.endAddress),
+  )
+  if (!prefill) return
+  if (prefill.purpose) newTrip.purpose = prefill.purpose
+  if (prefill.businessDestination !== undefined) newTrip.businessDestination = prefill.businessDestination
+  if (prefill.businessContact !== undefined) newTrip.businessContact = prefill.businessContact
+}
+
+const showPlaceForm = ref(false)
+const placeFormInitial = ref<Partial<Place> | null>(null)
+
+function openSavePlace() {
+  placeFormInitial.value = {
+    name: '',
+    address: newTrip.endAddress,
+    location: locationFor(newTrip.endPick, newTrip.endAddress),
+    purpose: newTrip.purpose === 'business' || newTrip.purpose === 'private' ? newTrip.purpose : '',
+    businessDestination: newTrip.purpose === 'business' ? newTrip.businessDestination : '',
+    businessContact: newTrip.purpose === 'business' ? newTrip.businessContact : '',
+  }
+  showPlaceForm.value = true
+}
+
+function onPlaceSaved(place: Place) {
+  // Den neuen Ort direkt als Ziel übernehmen
+  newTrip.endAddress = placeAddressValue(place)
+  newTrip.endPick = { label: newTrip.endAddress, ...(place.location ?? {}), place }
 }
 
 // Koordinaten nur mitschicken, wenn die Adresse danach nicht mehr von Hand geändert wurde
 function locationFor(pick: LocationPick | null, address: string) {
-  return pick && pick.label === address ? { lat: pick.lat, lng: pick.lng } : null
+  return pick && pick.label === address && pick.lat != null && pick.lng != null
+    ? { lat: pick.lat, lng: pick.lng }
+    : null
 }
 
 async function submitAddTrip() {
@@ -626,6 +729,9 @@ async function submitAddTrip() {
         endLocation: locationFor(newTrip.endPick, newTrip.endAddress),
         distanceKm: newTrip.distanceKm ? parseFloat(newTrip.distanceKm) : 0,
         purpose: newTrip.purpose,
+        // Geschäftsangaben nur bei Dienstfahrten speichern
+        businessDestination: newTrip.purpose === 'business' ? newTrip.businessDestination.trim() : '',
+        businessContact: newTrip.purpose === 'business' ? newTrip.businessContact.trim() : '',
         driver: newTrip.driver,
         notes: newTrip.notes,
       },

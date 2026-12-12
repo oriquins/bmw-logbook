@@ -1,5 +1,5 @@
 import { connectDB } from '../../utils/db'
-import { TripModel } from '../../models/Trip'
+import { NOT_VOIDED, TripModel } from '../../models/Trip'
 import { tzLocalMidnightUTC } from '../../utils/timezone'
 import { findTripGaps, type GapCheckTrip } from '../../utils/trip-gaps'
 
@@ -11,7 +11,8 @@ export default defineEventHandler(async (event) => {
 
     const query = getQuery(event) as { vin?: string; year?: string; toleranceM?: string }
 
-    const filter: Record<string, any> = {}
+    // Stornierte Fahrten zählen für die Lückenprüfung nicht
+    const filter: Record<string, any> = { ...NOT_VOIDED }
     if (query.vin) filter.vin = query.vin.toUpperCase()
 
     const tz = useRuntimeConfig().timezone as string
@@ -30,7 +31,7 @@ export default defineEventHandler(async (event) => {
       const vins = [...new Set(trips.map(t => t.vin))]
       const previous = await Promise.all(
         vins.map(vin =>
-          TripModel.findOne({ vin, startTime: { $lt: periodStart } })
+          TripModel.findOne({ vin, ...NOT_VOIDED, startTime: { $lt: periodStart } })
             .select(fields)
             .sort({ startTime: -1 })
             .lean(),

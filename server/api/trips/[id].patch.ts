@@ -31,18 +31,23 @@ export default defineEventHandler(async (event) => {
       endOdometer?: number | null
       startLocation?: { lat: number; lng: number } | null
       endLocation?: { lat: number; lng: number } | null
+      businessDestination?: string
+      businessContact?: string
       /** Grund für die Änderung, landet im Änderungsprotokoll */
       changeReason?: string
     }
 
     const trip = await TripModel.findById(id)
     if (!trip) throw createError({ statusCode: 404, message: 'Trip not found' })
+    if (trip.voidedAt) throw createError({ statusCode: 400, message: 'A voided trip cannot be changed' })
 
     // Nur Felder übernehmen, die tatsächlich mitgeschickt wurden
     const updates: TripUpdates = {}
     if (body.purpose !== undefined) updates.purpose = body.purpose
     if (body.notes !== undefined) updates.notes = body.notes
     if (body.driver !== undefined) updates.driver = body.driver
+    if (body.businessDestination !== undefined) updates.businessDestination = body.businessDestination
+    if (body.businessContact !== undefined) updates.businessContact = body.businessContact
     if (body.startAddress !== undefined) updates.startAddress = body.startAddress
     if (body.endAddress !== undefined) updates.endAddress = body.endAddress
     if (body.distanceKm !== undefined) updates.distanceKm = Number(body.distanceKm) || 0

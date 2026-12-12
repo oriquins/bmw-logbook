@@ -28,10 +28,16 @@ export interface ITrip extends Document {
   endLocation: { lat: number; lng: number } | null
   waypoints: IWaypoint[]
   purpose: 'business' | 'private' | 'unclassified'
+  /** Reisezweck bei Dienstfahrten */
+  businessDestination: string
+  /** Aufgesuchter Geschäftspartner */
+  businessContact: string
   notes: string
   driver: string
   status: 'in_progress' | 'completed' | 'manual'
   changeLog: ITripChange[]
+  /** Storniert statt gelöscht: bleibt im Export sichtbar, zählt aber nirgends mehr mit */
+  voidedAt: Date | null
   createdAt?: Date
   updatedAt?: Date
 }
@@ -82,6 +88,8 @@ const TripSchema = new Schema<ITrip>(
       enum: ['business', 'private', 'unclassified'],
       default: 'unclassified',
     },
+    businessDestination: { type: String, default: '' },
+    businessContact: { type: String, default: '' },
     notes: { type: String, default: '' },
     driver: { type: String, default: '' },
     status: {
@@ -91,11 +99,15 @@ const TripSchema = new Schema<ITrip>(
     },
     // Nachträgliche Änderungen müssen fürs Finanzamt im Fahrtenbuch selbst sichtbar sein
     changeLog: { type: [TripChangeSchema], default: [] },
+    voidedAt: { type: Date, default: null },
   },
   { timestamps: true },
 )
 
 TripSchema.index({ vin: 1, startTime: -1 })
+
+/** Filter für alle nicht stornierten Fahrten (passt auch auf alte Dokumente ohne das Feld) */
+export const NOT_VOIDED = { voidedAt: null } as const
 
 export const TripModel =
   (mongoose.models.Trip as mongoose.Model<ITrip>) ||

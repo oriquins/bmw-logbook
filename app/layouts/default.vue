@@ -133,6 +133,7 @@ const navItems = computed(() => [
     icon: 'i-heroicons-map',
     badge: unclassifiedCount.value || undefined,
   },
+  { to: '/places', label: 'Places', icon: 'i-heroicons-bookmark' },
   { to: '/vehicles', label: 'Vehicles', icon: 'i-mdi-car' },
   { to: '/live', label: 'Live Data', icon: 'i-heroicons-signal' },
   { to: '/export', label: 'Export', icon: 'i-heroicons-arrow-down-tray' },
