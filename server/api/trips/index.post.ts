@@ -1,5 +1,6 @@
 import { connectDB } from '../../utils/db'
 import { TripModel } from '../../models/Trip'
+import { parseLocation } from '../../utils/trip-gaps'
 
 export default defineEventHandler(async (event) => {
   try {
@@ -19,6 +20,8 @@ export default defineEventHandler(async (event) => {
       driver?: string
       startOdometer?: number
       endOdometer?: number
+      startLocation?: { lat: number; lng: number } | null
+      endLocation?: { lat: number; lng: number } | null
     }
 
     if (!body?.vin) throw createError({ statusCode: 400, message: 'VIN is required' })
@@ -30,6 +33,9 @@ export default defineEventHandler(async (event) => {
       endTime: body.endTime ? new Date(body.endTime) : null,
       startAddress: body.startAddress || '',
       endAddress: body.endAddress || '',
+      // Koordinaten aus der Adress-Autovervollständigung, wichtig für die Lückenprüfung
+      startLocation: parseLocation(body.startLocation),
+      endLocation: parseLocation(body.endLocation),
       distanceKm: body.distanceKm || 0,
       purpose: body.purpose || 'unclassified',
       businessDestination: body.businessDestination || '',

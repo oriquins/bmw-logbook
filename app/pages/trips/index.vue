@@ -65,6 +65,45 @@
       </div>
     </UCard>
 
+    <!-- Lückenprüfung: Fahrten, die nicht am Ziel der vorherigen Fahrt beginnen -->
+    <UAlert
+      v-if="gaps.length > 0"
+      icon="i-heroicons-exclamation-triangle"
+      color="warning"
+      variant="subtle"
+      :title="`${gaps.length} gap${gaps.length !== 1 ? 's' : ''} in the logbook`"
+      description="A trip does not start where the previous trip ended. Add the missing trip or correct the addresses."
+    >
+      <template #actions>
+        <UButton size="xs" color="warning" variant="outline" @click="showGapList = !showGapList">
+          {{ showGapList ? 'Hide' : 'Show' }}
+        </UButton>
+      </template>
+    </UAlert>
+
+    <UCard v-if="showGapList && gaps.length > 0">
+      <ul class="divide-y divide-gray-200 dark:divide-gray-800">
+        <li
+          v-for="gap in gaps"
+          :key="`${gap.previousTripId}-${gap.nextTripId}`"
+          class="flex items-center justify-between gap-3 py-2"
+        >
+          <div class="min-w-0 text-sm">
+            <div class="text-xs text-gray-500 dark:text-gray-400">{{ formatGapPeriod(gap) }}</div>
+            <div class="truncate">
+              <span class="font-medium">{{ gap.fromAddress || 'Unknown' }}</span>
+              →
+              <span class="font-medium">{{ gap.toAddress || 'Unknown' }}</span>
+            </div>
+            <div class="text-xs text-gray-500 dark:text-gray-400">{{ gapDetails(gap) }}</div>
+          </div>
+          <UButton size="xs" icon="i-heroicons-plus" class="shrink-0" @click="openGapTrip(gap)">
+            Add missing trip
+          </UButton>
+        </li>
+      </ul>
+    </UCard>
+
     <!-- Bulk actions -->
     <div v-if="selectedTripIds.size > 0" class="flex items-center gap-3 bg-blue-50 dark:bg-blue-900/20 rounded-lg p-3">
       <span class="text-sm font-medium text-blue-700 dark:text-blue-300">
@@ -127,6 +166,18 @@
             @click.stop="deleteTrip(trip._id!)"
           />
         </div>
+        <!-- Liste ist absteigend sortiert: die Lücke liegt zwischen dieser Fahrt und der darunter -->
+        <div v-if="gapByNextTripId[trip._id!]" class="pl-10 pr-10 mt-2">
+          <div class="flex items-center justify-between gap-2 rounded-lg border border-dashed border-amber-400 bg-amber-50 dark:bg-amber-900/20 px-3 py-2 text-sm text-amber-800 dark:text-amber-300">
+            <span class="truncate">
+              <UIcon name="i-heroicons-exclamation-triangle" class="h-4 w-4 inline-block align-text-bottom" />
+              Missing trip: {{ gapByNextTripId[trip._id!]!.fromAddress || 'Unknown' }} → {{ gapByNextTripId[trip._id!]!.toAddress || 'Unknown' }}
+            </span>
+            <UButton size="xs" color="warning" variant="soft" class="shrink-0" @click="openGapTrip(gapByNextTripId[trip._id!]!)">
+              Add
+            </UButton>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -156,10 +207,18 @@
               </UFormField>
             </div>
             <UFormField label="Departure address" class="w-full">
-              <AddressAutocomplete v-model="newTrip.startAddress" placeholder="123 Main St, Munich" />
+              <AddressAutocomplete
+                v-model="newTrip.startAddress"
+                placeholder="123 Main St, Munich"
+                @select="(s) => (newTrip.startPick = { label: s.shortName, lat: s.lat, lng: s.lng })"
+              />
             </UFormField>
             <UFormField label="Destination address" class="w-full">
-              <AddressAutocomplete v-model="newTrip.endAddress" placeholder="Destination address" />
+              <AddressAutocomplete
+                v-model="newTrip.endAddress"
+                placeholder="Destination address"
+                @select="(s) => (newTrip.endPick = { label: s.shortName, lat: s.lat, lng: s.lng })"
+              />
             </UFormField>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <UFormField label="Distance (km)" class="w-full">
@@ -202,7 +261,14 @@
 </template>
 
 <script setup lang="ts">
-import type { Trip, Vehicle } from '~/types'
+import type { Trip, TripGap, Vehicle } from '~/types'
+
+// Ort, den der Nutzer aus den Adressvorschlägen gewählt hat (inkl. Koordinaten)
+interface LocationPick {
+  label: string
+  lat: number
+  lng: number
+}
 
 const toast = useToast()
 
@@ -287,13 +353,76 @@ async function loadTrips() {
     if (filters.value.month) params.month = filters.value.month
     if (filters.value.purpose) params.purpose = filters.value.purpose
 
-    const result = await $fetch<{ trips: Trip[]; total: number; pages: number }>('/api/trips', { params })
+    const [result] = await Promise.all([
+      $fetch<{ trips: Trip[]; total: number; pages: number }>('/api/trips', { params }),
+      loadGaps(),
+    ])
     trips.value = result.trips
     total.value = result.total
     pages.value = result.pages
   } finally {
     loading.value = false
   }
+}
+
+// --- Lückenprüfung ---
+const gaps = ref<TripGap[]>([])
+const showGapList = ref(false)
+const gapByNextTripId = computed<Record<string, TripGap>>(() =>
+  Object.fromEntries(gaps.value.map(g => [g.nextTripId, g])),
+)
+
+async function loadGaps() {
+  try {
+    // Immer über das ganze Jahr und alle Zwecke prüfen, nicht nur über die aktuelle Seite
+    const params: Record<string, string> = {}
+    if (filters.value.vin) params.vin = filters.value.vin
+    if (filters.value.year) params.year = filters.value.year
+    const res = await $fetch<{ gaps: TripGap[] }>('/api/trips/gaps', { params })
+    gaps.value = res.gaps
+  } catch {
+    gaps.value = []
+  }
+}
+
+function formatGapPeriod(gap: TripGap): string {
+  const fmt = (d: Date | string) =>
+    new Date(d).toLocaleString('en-US', {
+      day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
+    })
+  return gap.gapStart ? `${fmt(gap.gapStart)} – ${fmt(gap.gapEnd)}` : `before ${fmt(gap.gapEnd)}`
+}
+
+function gapDetails(gap: TripGap): string {
+  const parts: string[] = []
+  if (gap.straightLineKm !== null) parts.push(`${gap.straightLineKm.toFixed(1)} km apart (straight line)`)
+  if (gap.odometerGapKm !== null && gap.odometerGapKm > 0) parts.push(`${gap.odometerGapKm.toFixed(1)} km on odometer`)
+  if (gap.reasons.includes('address')) parts.push('addresses differ')
+  if (gap.reasons.includes('missing')) parts.push('address missing')
+  return parts.join(' · ')
+}
+
+// Wert für <input type="datetime-local"> in lokaler Zeit
+function toDateTimeLocal(d: Date | string | null): string {
+  if (!d) return ''
+  const date = new Date(d)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+// Öffnet "Add manual trip", vorausgefüllt mit Ort und Zeitfenster der Lücke
+function openGapTrip(gap: TripGap) {
+  newTrip.vin = gap.vin
+  newTrip.startTime = toDateTimeLocal(gap.gapStart)
+  newTrip.endTime = toDateTimeLocal(gap.gapEnd)
+  newTrip.startAddress = gap.fromAddress
+  newTrip.endAddress = gap.toAddress
+  newTrip.startPick = gap.fromLocation ? { label: gap.fromAddress, ...gap.fromLocation } : null
+  newTrip.endPick = gap.toLocation ? { label: gap.toAddress, ...gap.toLocation } : null
+  newTrip.distanceKm = gap.odometerGapKm && gap.odometerGapKm > 0 ? String(gap.odometerGapKm) : ''
+  newTrip.purpose = 'unclassified'
+  newTrip.notes = ''
+  showAddModal.value = true
 }
 
 await loadTrips()
@@ -400,11 +529,18 @@ const newTrip = reactive({
   endTime: '',
   startAddress: '',
   endAddress: '',
+  startPick: null as LocationPick | null,
+  endPick: null as LocationPick | null,
   distanceKm: '',
   purpose: 'unclassified',
   driver: '',
   notes: '',
 })
+
+// Koordinaten nur mitschicken, wenn die Adresse danach nicht mehr von Hand geändert wurde
+function locationFor(pick: LocationPick | null, address: string) {
+  return pick && pick.label === address ? { lat: pick.lat, lng: pick.lng } : null
+}
 
 async function submitAddTrip() {
   if (!newTrip.vin || !newTrip.startTime) {
@@ -429,6 +565,8 @@ async function submitAddTrip() {
         endTime,
         startAddress: newTrip.startAddress,
         endAddress: newTrip.endAddress,
+        startLocation: locationFor(newTrip.startPick, newTrip.startAddress),
+        endLocation: locationFor(newTrip.endPick, newTrip.endAddress),
         distanceKm: newTrip.distanceKm ? parseFloat(newTrip.distanceKm) : 0,
         purpose: newTrip.purpose,
         driver: newTrip.driver,

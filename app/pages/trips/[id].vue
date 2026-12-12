@@ -108,11 +108,19 @@
             </UFormField>
 
             <UFormField label="Departure address" class="w-full">
-              <AddressAutocomplete v-model="editForm.startAddress" placeholder="Departure address" />
+              <AddressAutocomplete
+                v-model="editForm.startAddress"
+                placeholder="Departure address"
+                @select="(s) => (locationPicks.start = { label: s.shortName, lat: s.lat, lng: s.lng })"
+              />
             </UFormField>
 
             <UFormField label="Destination address" class="w-full">
-              <AddressAutocomplete v-model="editForm.endAddress" placeholder="Destination address" />
+              <AddressAutocomplete
+                v-model="editForm.endAddress"
+                placeholder="Destination address"
+                @select="(s) => (locationPicks.end = { label: s.shortName, lat: s.lat, lng: s.lng })"
+              />
             </UFormField>
 
             <UFormField label="Distance (km)" class="w-full">
@@ -262,8 +270,16 @@ const editForm = reactive({
   notes: data.value?.trip?.notes || '',
 })
 
+// Aus den Adressvorschlägen gewählte Orte (inkl. Koordinaten) für die Lückenprüfung
+const locationPicks = reactive<{
+  start: { label: string; lat: number; lng: number } | null
+  end: { label: string; lat: number; lng: number } | null
+}>({ start: null, end: null })
+
 watch(() => data.value?.trip, (trip) => {
   if (trip) {
+    locationPicks.start = null
+    locationPicks.end = null
     editForm.purpose = trip.purpose
 
     editForm.driver = trip.driver || ''
@@ -345,6 +361,13 @@ async function saveTrip() {
         driver: editForm.driver,
         startAddress: editForm.startAddress,
         endAddress: editForm.endAddress,
+        // Nur mitschicken, wenn ein Vorschlag gewählt und danach nicht mehr von Hand geändert wurde
+        ...(locationPicks.start?.label === editForm.startAddress
+          ? { startLocation: { lat: locationPicks.start.lat, lng: locationPicks.start.lng } }
+          : {}),
+        ...(locationPicks.end?.label === editForm.endAddress
+          ? { endLocation: { lat: locationPicks.end.lat, lng: locationPicks.end.lng } }
+          : {}),
         distanceKm: parseFloat(editForm.distanceKm) || 0,
         notes: editForm.notes,
       },

@@ -86,6 +86,23 @@ export interface Trip {
   status: TripStatus
 }
 
+export type TripGapReason = 'location' | 'address' | 'odometer' | 'missing'
+
+export interface TripGap {
+  vin: string
+  previousTripId: string
+  nextTripId: string
+  fromAddress: string
+  toAddress: string
+  fromLocation: { lat: number; lng: number } | null
+  toLocation: { lat: number; lng: number } | null
+  gapStart: Date | null
+  gapEnd: Date
+  straightLineKm: number | null
+  odometerGapKm: number | null
+  reasons: TripGapReason[]
+}
+
 export interface TripStats {
   totalTrips: number
   totalKm: number

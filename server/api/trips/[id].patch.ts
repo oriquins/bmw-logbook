@@ -1,5 +1,6 @@
 import { connectDB } from '../../utils/db'
 import { TripModel } from '../../models/Trip'
+import { parseLocation } from '../../utils/trip-gaps'
 
 export default defineEventHandler(async (event) => {
   try {
@@ -19,6 +20,8 @@ export default defineEventHandler(async (event) => {
       endTime?: string
       startOdometer?: number
       endOdometer?: number
+      startLocation?: { lat: number; lng: number } | null
+      endLocation?: { lat: number; lng: number } | null
     }
 
     const trip = await TripModel.findById(id)
@@ -27,6 +30,18 @@ export default defineEventHandler(async (event) => {
     if (body.purpose !== undefined) trip.purpose = body.purpose as any
     if (body.notes !== undefined) trip.notes = body.notes
     if (body.driver !== undefined) trip.driver = body.driver
+    // Koordinaten mitpflegen, sonst vergleicht die Lückenprüfung mit dem alten Ort.
+    // GPS-Fahrten behalten ihre echten Koordinaten, wenn nur der Adresstext korrigiert wird.
+    if (body.startLocation !== undefined) {
+      trip.startLocation = parseLocation(body.startLocation)
+    } else if (body.startAddress !== undefined && body.startAddress !== trip.startAddress && trip.status === 'manual') {
+      trip.startLocation = null
+    }
+    if (body.endLocation !== undefined) {
+      trip.endLocation = parseLocation(body.endLocation)
+    } else if (body.endAddress !== undefined && body.endAddress !== trip.endAddress && trip.status === 'manual') {
+      trip.endLocation = null
+    }
     if (body.startAddress !== undefined) trip.startAddress = body.startAddress
     if (body.endAddress !== undefined) trip.endAddress = body.endAddress
     if (body.distanceKm !== undefined) trip.distanceKm = body.distanceKm
